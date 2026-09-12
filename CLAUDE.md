@@ -1,0 +1,100 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## What this is
+
+A single bash script, `hSieve.sh`, that turns a PDX BAM mapped to a hybrid
+human+mouse genome into human-only FASTQ. There is no build, no package, and
+no test suite. `README.md` documents the user-facing interface; this file
+covers what you need to change the script safely.
+
+## Verifying a change
+
+```bash
+bash -n hSieve.sh                                    # syntax
+./hSieve.sh -n ../testBams/HCC9m1OT___Dn100.bam      # dry run, parses the header only
+./hSieve.sh -p 17653_C -T /scratch/core001/bic/socci ../testBams/HCC9m1OT___Dn100.bam
+```
+
+Test BAMs live outside the repo in `../testBams/`: `HCC9m1OT___Dn100.bam`
+(177 MB, 3,137,086 records, ~90 s end to end) and `HCC9m1OT___Dn10.bam`
+(1.3 GB). Both are hg38+mm39 hybrids with 6 read groups, one per lane, and no
+index. Known-good result for `Dn100.bam`: 3,062,770 reads written, 0
+singletons discarded.
+
+The invariants worth re-checking after any change to the filter or the
+conversion:
+
+- R1 and R2 read names match line for line, and `samtools fastq` reports
+  `discarded 0 singletons`.
+- The `-b` BAM has no `SN:MM*` header line and no record referencing one.
+- A reverse-strand record round-trips: the FASTQ sequence is the reverse
+  complement of the BAM `SEQ`.
+
+To exercise edge paths, build variants of the test BAM with
+`samtools reheader`: strip the `@RG` lines, rename `MM39_` to `MM10_`, or
+remove the mouse `@SQ` lines entirely.
+
+## Design constraints in the script
+
+These are not obvious from reading any single block, and breaking them
+produces silently wrong FASTQ rather than an error.
+
+**The filter must stay mate-symmetric.** It tests both `rname` and `mrname`,
+so both ends of a pair are always kept or dropped together. A one-sided test
+would orphan mates and singletons would start appearing.
+
+**Mouse `@SQ` lines can only be dropped when they all sit after the human
+ones.** BAM records store reference ids as positional integers into the
+header, and `samtools reheader` does not remap them. The script checks the
+ordering and falls back to keeping the mouse contigs. Do not remove that
+check.
+
+**`samtools split` numbers its output files by `@RG` order in the header.**
+The `RG_IDS` and `LANES` arrays are built in that same order, so index `i`
+corresponds to `rg_i.bam`. Keep them in step.
+
+**`samtools fastq` excludes secondary and supplementary records by default**
+(`-F 0x900`), which is what makes it safe for the filtered BAM to still
+contain a stray secondary alignment whose primary was dropped.
+
+**Lane labels come from the `@RG` `PU` tag**, which for IGO read groups ends
+in `_L001`. The script falls back to numbering read groups when a `PU` has no
+lane or two would collide.
+
+## Cluster facts
+
+- samtools is not on `PATH` by default; the script runs `module load
+  samtools` (currently 1.20). Filter expressions using `mrname` need 1.13+.
+- The default SLURM partition `cpu` is **not** usable by the `core001` or
+  `test01` accounts: submission fails with "Invalid account or
+  account/partition combination specified". Use `cmobic_cpu`, which validates
+  without naming an account. Check combinations with
+  `sbatch --test-only ... --wrap true`, which queues nothing.
+- Sessions here frequently run **inside** an existing allocation, so
+  `SLURM_JOB_ID` is set even at an interactive prompt. It cannot be used to
+  detect "am I the batch job". The script passes an internal `-X` argument
+  when it re-submits itself instead.
+- `~/bin/sbatch` is a wrapper that copies the script to `.<name>.XXXXXX` in
+  the script's directory and bakes in exports **after** the leading comment
+  block. All `#SBATCH` directives must therefore precede the first executable
+  line. Those temp copies are gitignored.
+- `/tmp` is only 137 GB and shared; `/localscratch` is 2.8 TB and node-local,
+  which is why it is the default scratch. On the login host
+  `/localscratch/soccin` exists as a stray zero-byte regular file, so the
+  script warns and falls back there; inside a job it is a usable directory.
+
+## Conventions
+
+- `FASTQ/`, `hsBAM/`, `SLM/` are outputs and are gitignored.
+- Bump `VERSION` in the script when behaviour changes; it is written into the
+  `@PG` line of the filtered BAM and into the stats file.
+
+## Other agent configs
+
+A Codex config exists at `~/.codex/config.toml`. If you want its user-level
+items (MCP servers, slash commands, subagents, skills, instructions) brought
+over, reply `/import` to see what is importable, then
+`/import --yes=<digest>` to apply it. If `/import` is unavailable on this
+surface, run `claude import` from a terminal.
