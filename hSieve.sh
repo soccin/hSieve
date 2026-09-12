@@ -41,6 +41,8 @@ MEM_GB=16
 SCRATCH=""
 DEFAULT_SCRATCH="/localscratch/$(id -un)"
 SUBMIT=""
+SUBMITTED=""
+PARTITION="${HSIEVE_PARTITION:-cmobic_cpu}"
 DRYRUN=""
 DROP_UNMAPPED=""
 
@@ -71,14 +73,15 @@ Output:
                                           <sample>___hSieve.stats.txt
 
 Environment:
-  HSIEVE_SBATCH_OPTS   extra options passed to sbatch by -S
+  HSIEVE_PARTITION     SLURM partition for -S       [$PARTITION]
+  HSIEVE_SBATCH_OPTS   further sbatch options for -S, appended last
 USAGE
 }
 
 say() { echo "[hSieve $(date '+%Y-%m-%d %H:%M:%S')] $*" >&2; }
 die() { echo "[hSieve] ERROR: $*" >&2; exit 1; }
 
-while getopts ":o:p:s:m:t:T:buSnVh" arg; do
+while getopts ":o:p:s:m:t:T:buSnVhX" arg; do
     case $arg in
         o) OUTROOT=$OPTARG ;;
         p) PROJECT=$OPTARG ;;
@@ -89,6 +92,7 @@ while getopts ":o:p:s:m:t:T:buSnVh" arg; do
         b) KEEP_BAM=1 ;;
         u) DROP_UNMAPPED=1 ;;
         S) SUBMIT=1 ;;
+        X) SUBMITTED=1 ;;   # internal, see -S below
         n) DRYRUN=1 ;;
         V) echo "hSieve.sh $VERSION"; exit 0 ;;
         h) usage; exit 0 ;;
@@ -105,14 +109,24 @@ BAM=$1
 [[ "$THREADS" =~ ^[1-9][0-9]*$ ]] || die "-t must be a positive integer, got '$THREADS'"
 
 #
-# -S re-submits this same command line. Inside the job SLURM_JOB_ID is set, so
-# the resubmitted copy runs instead of submitting again.
+# -S re-submits this same command line through sbatch, with -X added so the
+# copy running in the job converts instead of submitting again. The marker is
+# an argument rather than an environment variable because it has to survive
+# whichever sbatch wrapper is on PATH, and because submitting from inside an
+# existing allocation (an interactive session) has to keep working.
 #
-if [ -n "$SUBMIT" ] && [ -z "${SLURM_JOB_ID:-}" ]; then
+if [ -n "$SUBMIT" ] && [ -z "$SUBMITTED" ]; then
     mkdir -p SLM
-    say "submitting to SLURM"
-    exec sbatch -c "$THREADS" --mem "${MEM_GB}G" -t 24:00:00 \
-        ${HSIEVE_SBATCH_OPTS:-} "$SELF" "${ARGV[@]}"
+    #
+    # The cluster default partition is not usable by every account, so name
+    # one. Anything in HSIEVE_SBATCH_OPTS comes last and therefore wins.
+    #
+    SBATCH_OPTS=(-c "$THREADS" --mem "${MEM_GB}G" -t 24:00:00 -p "$PARTITION")
+    if [ -n "${HSIEVE_SBATCH_OPTS:-}" ]; then
+        SBATCH_OPTS+=(${HSIEVE_SBATCH_OPTS})
+    fi
+    say "submitting to SLURM: ${SBATCH_OPTS[*]}"
+    exec sbatch "${SBATCH_OPTS[@]}" "$SELF" -X "${ARGV[@]}"
 fi
 
 if ! command -v samtools >/dev/null 2>&1; then
