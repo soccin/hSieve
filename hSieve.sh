@@ -39,6 +39,7 @@ BAM_DIR="hsBAM"
 THREADS=8
 MEM_GB=16
 SCRATCH=""
+DEFAULT_SCRATCH="/localscratch/$(id -un)"
 SUBMIT=""
 DRYRUN=""
 DROP_UNMAPPED=""
@@ -58,8 +59,8 @@ Options:
   -b       also keep the filtered human BAM, in   [$BAM_DIR]
   -u       drop pairs with both ends unmapped     [keep them]
   -t N     threads                                [$THREADS]
-  -T DIR   scratch directory for temporary files  [\$TMPDIR or /tmp]
-  -L       submit to SLURM with sbatch
+  -T DIR   scratch directory for temporary files  [$DEFAULT_SCRATCH]
+  -S       submit to SLURM with sbatch
   -n       dry run: report the plan and stop
   -V       print version
   -h       this message
@@ -70,14 +71,14 @@ Output:
                                           <sample>___hSieve.stats.txt
 
 Environment:
-  HSIEVE_SBATCH_OPTS   extra options passed to sbatch by -L
+  HSIEVE_SBATCH_OPTS   extra options passed to sbatch by -S
 USAGE
 }
 
 say() { echo "[hSieve $(date '+%Y-%m-%d %H:%M:%S')] $*" >&2; }
 die() { echo "[hSieve] ERROR: $*" >&2; exit 1; }
 
-while getopts ":o:p:s:m:t:T:buLnVh" arg; do
+while getopts ":o:p:s:m:t:T:buSnVh" arg; do
     case $arg in
         o) OUTROOT=$OPTARG ;;
         p) PROJECT=$OPTARG ;;
@@ -87,7 +88,7 @@ while getopts ":o:p:s:m:t:T:buLnVh" arg; do
         T) SCRATCH=$OPTARG ;;
         b) KEEP_BAM=1 ;;
         u) DROP_UNMAPPED=1 ;;
-        L) SUBMIT=1 ;;
+        S) SUBMIT=1 ;;
         n) DRYRUN=1 ;;
         V) echo "hSieve.sh $VERSION"; exit 0 ;;
         h) usage; exit 0 ;;
@@ -104,7 +105,7 @@ BAM=$1
 [[ "$THREADS" =~ ^[1-9][0-9]*$ ]] || die "-t must be a positive integer, got '$THREADS'"
 
 #
-# -L re-submits this same command line. Inside the job SLURM_JOB_ID is set, so
+# -S re-submits this same command line. Inside the job SLURM_JOB_ID is set, so
 # the resubmitted copy runs instead of submitting again.
 #
 if [ -n "$SUBMIT" ] && [ -z "${SLURM_JOB_ID:-}" ]; then
@@ -135,10 +136,20 @@ samtools quickcheck "$BAM" || die "$BAM fails samtools quickcheck"
 #
 # Scratch. Everything intermediate lives here and goes away on exit.
 #
+# Collate and split can put the whole human half of the BAM here, so the
+# default is node-local scratch rather than /tmp, which is small.
 if [ -z "$SCRATCH" ]; then
-    SCRATCH=${TMPDIR:-/tmp}
+    SCRATCH=$DEFAULT_SCRATCH
+    if [ -e "$SCRATCH" ] && [ ! -d "$SCRATCH" ]; then
+        say "WARNING: $SCRATCH exists but is not a directory, falling back to ${TMPDIR:-/tmp}"
+        SCRATCH=${TMPDIR:-/tmp}
+    elif [ ! -d "$(dirname "$SCRATCH")" ]; then
+        say "WARNING: $(dirname "$SCRATCH") does not exist, falling back to ${TMPDIR:-/tmp}"
+        SCRATCH=${TMPDIR:-/tmp}
+    fi
 fi
-mkdir -p "$SCRATCH"
+mkdir -p "$SCRATCH" || die "cannot create scratch directory $SCRATCH"
+[ -w "$SCRATCH" ] || die "scratch directory $SCRATCH is not writable"
 WORK=$(mktemp -d "$SCRATCH/hSieve.XXXXXXXX")
 trap 'rm -rf "$WORK"' EXIT
 
