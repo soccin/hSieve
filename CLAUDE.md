@@ -28,13 +28,19 @@ conversion:
 
 - R1 and R2 read names match line for line, and `samtools fastq` reports
   `discarded 0 singletons`.
+- `./hSieve.sh -c <outroot>` reports COMPLETE with the expected read count.
 - The `-b` BAM has no `SN:MM*` header line and no record referencing one.
 - A reverse-strand record round-trips: the FASTQ sequence is the reverse
   complement of the BAM `SEQ`.
 
 To exercise edge paths, build variants of the test BAM with
 `samtools reheader`: strip the `@RG` lines, rename `MM39_` to `MM10_`, or
-remove the mouse `@SQ` lines entirely.
+remove the mouse `@SQ` lines entirely. The `-c` states are easiest to cover
+by hand-writing status files into a throwaway tree, one per state, rather
+than by trying to produce real failures.
+
+Scratch and throwaway test trees belong under `/scratch/core002/nds`, not
+`/tmp`.
 
 ## Design constraints in the script
 
@@ -58,6 +64,13 @@ corresponds to `rg_i.bam`. Keep them in step.
 **`samtools fastq` excludes secondary and supplementary records by default**
 (`-F 0x900`), which is what makes it safe for the filtered BAM to still
 contain a stray secondary alignment whose primary was dropped.
+
+**The status file is append-only after its opening block**, so a re-run
+truncates it but a finishing run only adds lines. Readers must take the
+*last* `status` line, which is what `status_value` does. `-c` never trusts a
+`RUNNING` line on its own: a killed job never reaches the exit trap, so
+`RUNNING` is confirmed against `squeue`, or against the pid when the run
+started on the host doing the checking.
 
 **Lane labels come from the `@RG` `PU` tag**, which for IGO read groups ends
 in `_L001`. The script falls back to numbering read groups when a `PU` has no

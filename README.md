@@ -18,6 +18,9 @@ remapping against a human-only reference.
 
 # See what it would do without doing it
 ./hSieve.sh -n -p 17653_C /path/to/Sample___MD.bam
+
+# How did all the runs end?
+./hSieve.sh -c FASTQ
 ```
 
 Output, with the sample name taken from the `@RG` `SM` tag:
@@ -81,6 +84,7 @@ with `-b`, so the filtered BAM never has to be materialized in full.
   -s NAME  sample name                            [@RG SM of the BAM]
   -m PRE   mouse contig prefix                    [auto-detect, e.g. MM39_]
   -b       also keep the filtered human BAM, in   [hsBAM]
+  -c DIR   report how the runs under DIR ended and stop
   -u       drop pairs with both ends unmapped     [keep them]
   -t N     threads                                [8]
   -T DIR   scratch directory for temporary files  [/localscratch/$USER]
@@ -109,6 +113,7 @@ call it from an interactive session.
 | `<sample>_<lane>_R2_000.fastq.gz` | second ends |
 | `<sample>_<lane>_UP_000.fastq.gz` | reads whose mate did not survive, only if any |
 | `<sample>___hSieve.stats.txt` | reads kept per read group |
+| `<sample>___hSieve.status` | how the run ended, see below |
 | `hsBAM/<input>___Hs.bam` | filtered human BAM and index, only with `-b` |
 
 The lane label comes from the `@RG` `PU` tag, which for IGO read groups ends
@@ -130,6 +135,53 @@ TOTAL                 3062770
 When the input BAM is indexed, a second block reports the human, mouse, and
 unmapped split of the input from `samtools idxstats`, which costs nothing
 extra. Without an index that block is simply omitted.
+
+## Checking how the runs ended
+
+Every run writes a status file into its sample directory. It is opened when
+the conversion starts and closed by an exit trap, so a run that dies still
+leaves a record of how it died:
+
+```
+sample        HCC9m1OT
+input         /path/to/HCC9m1OT___MD.bam
+host          isco006
+pid           1651827
+slurm_job     12545927
+log           /path/to/SLM/hSieve.12545927.out
+started       2026-09-12 10:06:11
+status        RUNNING
+finished      2026-09-12 10:07:05
+elapsed_sec   54
+reads         3062770
+status        COMPLETE
+```
+
+`-c` walks an output root, reads those files, and summarises:
+
+```
+$ ./hSieve.sh -c FASTQ
+SAMPLE                   LANES        READS  STATUS
+Crash02                      0            -  FAILED (exit 143)
+Done01                       6      3062770  COMPLETE
+Killed03                     0            -  FAILED (job 12495262 left the queue unfinished)
+Legacy05                     1            -  UNKNOWN (no status file)
+Queued04                     0            -  RUNNING (job 11722596)
+
+5 samples: 1 complete, 2 failed, 1 running, 1 unknown
+
+look at:
+  Crash02                  /path/to/FASTQ/Project_A/Sample_Crash02
+  Killed03                 /path/to/SLM/hSieve.12495262.out
+```
+
+A run that is still marked `RUNNING` is cross-checked before being believed:
+against `squeue` if it has a SLURM job id, against the process if it started
+on this host. A job killed outright never gets to write its ending, so
+`RUNNING` with no job in the queue is reported as failed.
+
+`-c` needs neither samtools nor scratch space, and exits non-zero if any run
+failed, so it can gate the next step of a pipeline.
 
 ## Requirements
 

@@ -25,7 +25,7 @@
 set -eu
 set -o pipefail
 
-VERSION="1.1.0"
+VERSION="1.2.0"
 
 ARGV=("$@")
 SELF="$(readlink -f "$0")"
@@ -40,6 +40,9 @@ THREADS=8
 MEM_GB=16
 SCRATCH=""
 DEFAULT_SCRATCH="/localscratch/$(id -un)"
+CHECK_DIR=""
+STATUS=""
+START_TS=""
 SUBMIT=""
 SUBMITTED=""
 PARTITION="${HSIEVE_PARTITION:-cmobic_cpu}"
@@ -59,6 +62,7 @@ Options:
   -s NAME  sample name                            [@RG SM of the BAM]
   -m PRE   mouse contig prefix                    [auto-detect, e.g. MM39_]
   -b       also keep the filtered human BAM, in   [$BAM_DIR]
+  -c DIR   report how the runs under DIR ended and stop
   -u       drop pairs with both ends unmapped     [keep them]
   -t N     threads                                [$THREADS]
   -T DIR   scratch directory for temporary files  [$DEFAULT_SCRATCH]
@@ -71,6 +75,10 @@ Output:
   <outroot>/Project_<tag>/Sample_<sample>/<sample>_<lane>_R1_000.fastq.gz
                                           <sample>_<lane>_R2_000.fastq.gz
                                           <sample>___hSieve.stats.txt
+                                          <sample>___hSieve.status
+
+-c walks an output root and prints one line per sample. It exits non-zero if
+any run failed, so it can gate the next step of a pipeline.
 
 Environment:
   HSIEVE_PARTITION     SLURM partition for -S       [$PARTITION]
@@ -81,7 +89,168 @@ USAGE
 say() { echo "[hSieve $(date '+%Y-%m-%d %H:%M:%S')] $*" >&2; }
 die() { echo "[hSieve] ERROR: $*" >&2; exit 1; }
 
-while getopts ":o:p:s:m:t:T:buSnVhX" arg; do
+#
+# Every run leaves a status file in its sample directory. It is opened when
+# the conversion starts and closed by the exit trap, so a run that dies still
+# leaves a record of how it died. The last "status" line is the current one.
+#
+status_start() {
+    START_TS=$(date +%s)
+    {
+        echo "sample        $SAMPLE"
+        echo "input         $(readlink -f "$BAM")"
+        echo "output        $(readlink -f "$ODIR")"
+        echo "host          $(hostname -s)"
+        echo "pid           $$"
+        if [ -n "$SUBMITTED" ] && [ -n "${SLURM_JOB_ID:-}" ]; then
+            echo "slurm_job     $SLURM_JOB_ID"
+            echo "log           $PWD/SLM/hSieve.${SLURM_JOB_ID}.out"
+        fi
+        echo "started       $(date '+%Y-%m-%d %H:%M:%S')"
+        echo "status        RUNNING"
+    } > "$STATUS"
+}
+
+status_finish() {
+    local rc=$1
+    [ -n "$STATUS" ] || return 0
+    [ -f "$STATUS" ] || return 0
+    {
+        echo "finished      $(date '+%Y-%m-%d %H:%M:%S')"
+        echo "elapsed_sec   $(( $(date +%s) - ${START_TS:-0} ))"
+        if [ "$rc" -eq 0 ]; then
+            echo "reads         ${TOTAL:-0}"
+            echo "status        COMPLETE"
+        else
+            echo "exit_code     $rc"
+            echo "status        FAILED"
+        fi
+    } >> "$STATUS" 2>/dev/null || true
+}
+
+status_value() {
+    awk -v k="$1" '$1 == k { $1 = ""; sub(/^ +/, ""); v = $0 } END { print v }' "$2"
+}
+
+#
+# -c: report how each run under an output root ended. A run still marked
+# RUNNING is cross-checked against the queue, because a job that was killed
+# never got to write its ending.
+#
+check_outputs() {
+    local root=$1
+    [ -d "$root" ] || die "no such directory: $root"
+
+    local -a dirs
+    mapfile -t dirs < <(
+        find "$root" \( -name '*___hSieve.status' -o -name '*_R1_*.fastq.gz' \) \
+            -printf '%h\n' 2>/dev/null | sort -u
+    )
+    [ "${#dirs[@]}" -gt 0 ] || die "no hSieve output under $root"
+
+    local -a failures=()
+    local nc=0 nf=0 nr=0 nu=0
+    local me d f sf sample lanes reads st state detail job host pid log
+    me=$(hostname -s)
+
+    printf '%-24s %5s %12s  %s\n' "SAMPLE" "LANES" "READS" "STATUS"
+    for d in "${dirs[@]}"; do
+        sf=""
+        for f in "$d"/*___hSieve.status; do
+            [ -f "$f" ] && sf=$f
+        done
+
+        lanes=$(find "$d" -maxdepth 1 -name '*_R1_*.fastq.gz' | wc -l)
+        sample=$(basename "$d")
+        sample=${sample#Sample_}
+        reads="-"
+        detail=""
+        log=""
+
+        if [ -z "$sf" ]; then
+            state=UNKNOWN
+            detail="no status file"
+        else
+            st=$(status_value status "$sf")
+            log=$(status_value log "$sf")
+            [ -n "$(status_value sample "$sf")" ] && sample=$(status_value sample "$sf")
+            case $st in
+                COMPLETE)
+                    state=COMPLETE
+                    reads=$(status_value reads "$sf")
+                    ;;
+                FAILED)
+                    state=FAILED
+                    detail="exit $(status_value exit_code "$sf")"
+                    ;;
+                RUNNING)
+                    job=$(status_value slurm_job "$sf")
+                    host=$(status_value host "$sf")
+                    pid=$(status_value pid "$sf")
+                    if [ -n "$job" ]; then
+                        if squeue -h -j "$job" 2>/dev/null | grep -q .; then
+                            state=RUNNING
+                            detail="job $job"
+                        else
+                            state=FAILED
+                            detail="job $job left the queue unfinished"
+                        fi
+                    elif [ "$host" = "$me" ] && [ -n "$pid" ]; then
+                        if kill -0 "$pid" 2>/dev/null; then
+                            state=RUNNING
+                            detail="pid $pid"
+                        else
+                            state=FAILED
+                            detail="pid $pid is gone"
+                        fi
+                    else
+                        state=RUNNING
+                        detail="started on $host, not checked"
+                    fi
+                    ;;
+                *)
+                    state=UNKNOWN
+                    detail="no status line"
+                    ;;
+            esac
+        fi
+
+        case $state in
+            COMPLETE) nc=$((nc + 1)) ;;
+            RUNNING)  nr=$((nr + 1)) ;;
+            FAILED)
+                nf=$((nf + 1))
+                failures+=("$sample|${log:-$d}")
+                ;;
+            *)        nu=$((nu + 1)) ;;
+        esac
+
+        [ -n "$detail" ] && state="$state ($detail)"
+        printf '%-24s %5s %12s  %s\n' "$sample" "$lanes" "$reads" "$state"
+    done
+
+    local -a parts=()
+    [ "$nc" -gt 0 ] && parts+=("$nc complete")
+    [ "$nf" -gt 0 ] && parts+=("$nf failed")
+    [ "$nr" -gt 0 ] && parts+=("$nr running")
+    [ "$nu" -gt 0 ] && parts+=("$nu unknown")
+    local noun="samples"
+    [ "${#dirs[@]}" -eq 1 ] && noun="sample"
+    echo ""
+    echo "${#dirs[@]} $noun: $(IFS=,; printf '%s' "${parts[*]}" | sed 's/,/, /g')"
+
+    if [ "$nf" -gt 0 ]; then
+        echo ""
+        echo "look at:"
+        for f in "${failures[@]}"; do
+            printf '  %-24s %s\n' "${f%%|*}" "${f#*|}"
+        done
+    fi
+
+    [ "$nf" -eq 0 ]
+}
+
+while getopts ":o:p:s:m:t:T:c:buSnVhX" arg; do
     case $arg in
         o) OUTROOT=$OPTARG ;;
         p) PROJECT=$OPTARG ;;
@@ -90,6 +259,7 @@ while getopts ":o:p:s:m:t:T:buSnVhX" arg; do
         t) THREADS=$OPTARG ;;
         T) SCRATCH=$OPTARG ;;
         b) KEEP_BAM=1 ;;
+        c) CHECK_DIR=$OPTARG ;;
         u) DROP_UNMAPPED=1 ;;
         S) SUBMIT=1 ;;
         X) SUBMITTED=1 ;;   # internal, see -S below
@@ -101,6 +271,11 @@ while getopts ":o:p:s:m:t:T:buSnVhX" arg; do
     esac
 done
 shift $((OPTIND - 1))
+
+if [ -n "$CHECK_DIR" ]; then
+    check_outputs "$CHECK_DIR" || exit 1
+    exit 0
+fi
 
 [ "$#" -eq 1 ] || { usage >&2; exit 1; }
 BAM=$1
@@ -165,7 +340,19 @@ fi
 mkdir -p "$SCRATCH" || die "cannot create scratch directory $SCRATCH"
 [ -w "$SCRATCH" ] || die "scratch directory $SCRATCH is not writable"
 WORK=$(mktemp -d "$SCRATCH/hSieve.XXXXXXXX")
-trap 'rm -rf "$WORK"' EXIT
+
+#
+# Close out the status file before cleaning up, so however the run ends the
+# record of it survives.
+#
+on_exit() {
+    local rc=$?
+    status_finish "$rc"
+    rm -rf "$WORK"
+}
+trap on_exit EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 HDR="$WORK/original.sam"
 samtools view -H "$BAM" > "$HDR"
@@ -291,6 +478,8 @@ if [ -n "$DRYRUN" ]; then
 fi
 
 mkdir -p "$ODIR"
+STATUS="$ODIR/${SAMPLE}___hSieve.status"
+status_start
 
 #
 # Step 1: drop every alignment touching a mouse contig, then step 2: split the
@@ -418,5 +607,5 @@ done
     fi
 } > "$STATS"
 
-say "wrote $TOTAL reads to $ODIR"
 say "stats in $STATS"
+say "COMPLETE $SAMPLE $TOTAL reads in $ODIR"
