@@ -1,6 +1,7 @@
 #!/bin/bash
 #
 #SBATCH -J hSieve
+#SBATCH --qos=priority
 #SBATCH -o SLM/hSieve.%j.out
 #
 # hSieve.sh -- PDX hybrid-genome BAM ==> human-only FASTQ
@@ -15,6 +16,10 @@
 #   3. name-collates each read group and writes gzipped R1/R2 FASTQ into an
 #      IGO-style  <outroot>/Project_<tag>/Sample_<sample>/  directory.
 #
+# Before filtering it counts the reads of the input by species with the same
+# rule the filter uses, so every run also reports how much of the sample is
+# human, mouse, and ambiguous. -e does only that count.
+#
 # The mouse prefix is read off the @SQ lines, so a new mouse build needs no
 # change here.
 #
@@ -25,7 +30,7 @@
 set -eu
 set -o pipefail
 
-VERSION="1.2.0"
+VERSION="1.3.0"
 
 ARGV=("$@")
 SELF="$(readlink -f "$0")"
@@ -48,6 +53,7 @@ SUBMITTED=""
 PARTITION="${HSIEVE_PARTITION:-cmobic_cpu}"
 DRYRUN=""
 DROP_UNMAPPED=""
+SPECIES_ONLY=""
 
 usage() {
     cat <<USAGE
@@ -63,6 +69,7 @@ Options:
   -m PRE   mouse contig prefix                    [auto-detect, e.g. MM39_]
   -b       also keep the filtered human BAM, in   [$BAM_DIR]
   -c DIR   report how the runs under DIR ended and stop
+  -e       only count reads by species: no FASTQ, no status file
   -u       drop pairs with both ends unmapped     [keep them]
   -t N     threads                                [$THREADS]
   -T DIR   scratch directory for temporary files  [$DEFAULT_SCRATCH]
@@ -75,10 +82,14 @@ Output:
   <outroot>/Project_<tag>/Sample_<sample>/<sample>_<lane>_R1_000.fastq.gz
                                           <sample>_<lane>_R2_000.fastq.gz
                                           <sample>___hSieve.stats.txt
+                                          <sample>___hSieve.species.tsv
                                           <sample>___hSieve.status
 
 -c walks an output root and prints one line per sample. It exits non-zero if
 any run failed, so it can gate the next step of a pipeline.
+
+-e writes only the species table, into the same sample directory, so it can be
+run on a BAM that was converted before the table existed.
 
 Environment:
   HSIEVE_PARTITION     SLURM partition for -S       [$PARTITION]
@@ -250,7 +261,7 @@ check_outputs() {
     [ "$nf" -eq 0 ]
 }
 
-while getopts ":o:p:s:m:t:T:c:buSnVhX" arg; do
+while getopts ":o:p:s:m:t:T:c:beuSnVhX" arg; do
     case $arg in
         o) OUTROOT=$OPTARG ;;
         p) PROJECT=$OPTARG ;;
@@ -260,6 +271,7 @@ while getopts ":o:p:s:m:t:T:c:buSnVhX" arg; do
         T) SCRATCH=$OPTARG ;;
         b) KEEP_BAM=1 ;;
         c) CHECK_DIR=$OPTARG ;;
+        e) SPECIES_ONLY=1 ;;
         u) DROP_UNMAPPED=1 ;;
         S) SUBMIT=1 ;;
         X) SUBMITTED=1 ;;   # internal, see -S below
@@ -454,32 +466,137 @@ printf '@PG\tID:hSieve\tPN:hSieve.sh\tVN:%s\tCL:hSieve.sh %s\n' \
 
 ODIR="$OUTROOT/Project_${PROJECT}/Sample_${SAMPLE}"
 STATS="$ODIR/${SAMPLE}___hSieve.stats.txt"
+SPECIES="$ODIR/${SAMPLE}___hSieve.species.tsv"
 HS_BAM="$BAM_DIR/$(basename "${BAM%.bam}")___Hs.bam"
 
 VT=$((THREADS > 1 ? THREADS - 1 : 1))
 CT=$((THREADS > 2 ? THREADS - 2 : 1))
+
+#
+# Species content of the input, judged by the rule the filter uses: a pair is
+# human when every mapped end is on a human contig, mouse when every mapped
+# end is on a mouse contig, ambiguous when it has one end on each (the filter
+# drops it), and unmapped when neither end maps. MAPQ plays no part, as it
+# plays none in the filter.
+#
+# Each pair is judged once, from the primary record of its first read and
+# that record's mate fields, and counted in reads, like reads_kept. The last
+# number is the reads the filter keeps, worked out from the same fields: after
+# a conversion it must equal the reads written. That awk test is a second copy
+# of FILTER, so change the two together.
+#
+species_counts() {
+    samtools view -@ "$VT" -F 0x900 -e 'flag.read1 || !flag.paired' "$BAM" \
+    | cut -f 2,3,7 \
+    | awk -F'\t' -v mp="$MPREFIX" -v dropu="${DROP_UNMAPPED:-0}" '
+        function bit(f, b) { return int(f / b) % 2 }
+        {
+            f = $1
+            paired = bit(f, 1)
+            mrname = ($3 == "=") ? $2 : $3
+            on_mm = (index($2, mp) == 1)
+            mate_on_mm = (index(mrname, mp) == 1)
+
+            hs = 0; mm = 0
+            if (!bit(f, 4)) { if (on_mm) mm = 1; else hs = 1 }
+            if (paired && !bit(f, 8)) { if (mate_on_mm) mm = 1; else hs = 1 }
+            if (hs && mm)  cls = "ambiguous"
+            else if (mm)   cls = "mouse"
+            else if (hs)   cls = "human"
+            else           cls = "unmapped"
+
+            n = paired ? 2 : 1
+            reads[cls] += n
+
+            keep = !(on_mm || mate_on_mm)
+            if (dropu && bit(f, 4) && bit(f, 8)) keep = 0
+            if (keep) kept += n
+        }
+        END {
+            printf "%d %d %d %d %d\n", reads["human"], reads["mouse"], \
+                reads["ambiguous"], reads["unmapped"], kept
+        }'
+}
+
+pct() {
+    awk -v x="$1" -v d="$2" 'BEGIN { if (d > 0) printf "%.2f", 100 * x / d; else printf "NA" }'
+}
+
+#
+# Count, then write the one-row table that hSieveReport.R collects. The
+# species estimate leaves out ambiguous and unmapped reads, which is the same
+# as splitting them in the proportion of the rest.
+#
+count_species() {
+    say "counting reads by species"
+    species_counts > "$WORK/species.counts"
+    read -r SP_HUMAN SP_MOUSE SP_AMBIG SP_UNMAPPED SP_KEPT < "$WORK/species.counts"
+    SP_TOTAL=$((SP_HUMAN + SP_MOUSE + SP_AMBIG + SP_UNMAPPED))
+    SP_PCT_HS=$(pct "$SP_HUMAN" "$SP_TOTAL")
+    SP_PCT_MM=$(pct "$SP_MOUSE" "$SP_TOTAL")
+    SP_PCT_AMBIG=$(pct "$SP_AMBIG" "$SP_TOTAL")
+    SP_PCT_UNMAPPED=$(pct "$SP_UNMAPPED" "$SP_TOTAL")
+    SP_EST_HS=$(pct "$SP_HUMAN" $((SP_HUMAN + SP_MOUSE)))
+    SP_EST_MM=$(pct "$SP_MOUSE" $((SP_HUMAN + SP_MOUSE)))
+
+    {
+        printf '%s\t' sample reads human mouse ambiguous unmapped \
+            pct_human pct_mouse pct_ambiguous pct_unmapped \
+            est_pct_human est_pct_mouse kept mouse_prefix version
+        printf '%s\n' input
+        printf '%s\t' "$SAMPLE" "$SP_TOTAL" \
+            "$SP_HUMAN" "$SP_MOUSE" "$SP_AMBIG" "$SP_UNMAPPED" \
+            "$SP_PCT_HS" "$SP_PCT_MM" "$SP_PCT_AMBIG" "$SP_PCT_UNMAPPED" \
+            "$SP_EST_HS" "$SP_EST_MM" "$SP_KEPT" "$MPREFIX" "$VERSION"
+        printf '%s\n' "$(readlink -f "$BAM")"
+    } > "$SPECIES"
+
+    say "species      human ${SP_PCT_HS}%  mouse ${SP_PCT_MM}%  ambiguous ${SP_PCT_AMBIG}%  unmapped ${SP_PCT_UNMAPPED}%"
+    say "estimate     human ${SP_EST_HS}%  mouse ${SP_EST_MM}%"
+}
 
 say "input        $BAM"
 say "sample       $SAMPLE"
 say "mouse prefix $MPREFIX"
 say "read groups  ${NRG}"
 say "filter       $FILTER"
-say "fastq out    $ODIR"
-[ -n "$KEEP_BAM" ] && say "bam out      $HS_BAM"
-[ -n "$STRIP_SQ" ] || say "note         mouse @SQ lines kept in the output header"
+say "species out  $SPECIES"
+if [ -z "$SPECIES_ONLY" ]; then
+    say "fastq out    $ODIR"
+    [ -n "$KEEP_BAM" ] && say "bam out      $HS_BAM"
+    [ -n "$STRIP_SQ" ] || say "note         mouse @SQ lines kept in the output header"
+fi
 
 if [ -n "$DRYRUN" ]; then
-    for ((i = 0; i < NRG; i++)); do
-        say "would write  $ODIR/${SAMPLE}_${LANES[$i]}_R{1,2}_000.fastq.gz  (@RG ${RG_IDS[$i]})"
-    done
-    [ "$NRG" -eq 0 ] && say "would write  $ODIR/${SAMPLE}_L000_R{1,2}_000.fastq.gz"
+    if [ -z "$SPECIES_ONLY" ]; then
+        for ((i = 0; i < NRG; i++)); do
+            say "would write  $ODIR/${SAMPLE}_${LANES[$i]}_R{1,2}_000.fastq.gz  (@RG ${RG_IDS[$i]})"
+        done
+        if [ "$NRG" -eq 0 ]; then
+            say "would write  $ODIR/${SAMPLE}_L000_R{1,2}_000.fastq.gz"
+        fi
+    fi
+    say "would write  $SPECIES"
     say "dry run, nothing done"
     exit 0
 fi
 
 mkdir -p "$ODIR"
+
+#
+# -e: the species table and nothing else. No status file either, since that
+# records a conversion, and this may sit beside one that already finished.
+#
+if [ -n "$SPECIES_ONLY" ]; then
+    count_species
+    say "species table in $SPECIES"
+    exit 0
+fi
+
 STATUS="$ODIR/${SAMPLE}___hSieve.status"
 status_start
+
+count_species
 
 #
 # Step 1: drop every alignment touching a mouse contig, then step 2: split the
@@ -570,8 +687,18 @@ for ((i = 0; i < ${#GRP_BAM[@]}; i++)); do
 done
 
 #
-# Stats. When the input is indexed, idxstats gives the human/mouse split for
-# free, so report it.
+# The filter and the species count read the same fields, so the reads written
+# must be the reads the count says the filter keeps. A difference means the
+# mate fields of the input disagree with each other.
+#
+KEPT_CHECK=""
+if [ "$SP_KEPT" -ne "$TOTAL" ]; then
+    KEPT_CHECK="WARNING: wrote $TOTAL reads, but the species count says the filter keeps $SP_KEPT"
+    say "$KEPT_CHECK"
+fi
+
+#
+# Stats.
 #
 {
     echo "hSieve.sh $VERSION"
@@ -588,24 +715,24 @@ done
     done
     printf '%-12s %-8s %s\n' "TOTAL" "" "$TOTAL"
 
-    if [ -f "${BAM}.bai" ] || [ -f "${BAM}.csi" ] || [ -f "${BAM%.bam}.bai" ]; then
+    echo ""
+    echo "# reads in the input by species, pairs judged by the filter rule"
+    printf '%-12s %12s %8s\n' "class" "reads" "pct"
+    printf '%-12s %12s %8s\n' "human"     "$SP_HUMAN"    "$SP_PCT_HS"
+    printf '%-12s %12s %8s\n' "mouse"     "$SP_MOUSE"    "$SP_PCT_MM"
+    printf '%-12s %12s %8s\n' "ambiguous" "$SP_AMBIG"    "$SP_PCT_AMBIG"
+    printf '%-12s %12s %8s\n' "unmapped"  "$SP_UNMAPPED" "$SP_PCT_UNMAPPED"
+    printf '%-12s %12s\n'     "total"     "$SP_TOTAL"
+    echo ""
+    echo "# species estimate, from human and mouse reads only"
+    printf '%-12s %8s\n' "human_pct" "$SP_EST_HS"
+    printf '%-12s %8s\n' "mouse_pct" "$SP_EST_MM"
+    if [ -n "$KEPT_CHECK" ]; then
         echo ""
-        echo "# alignments in the input, from its index"
-        samtools idxstats "$BAM" \
-        | awk -v pre="^${MPREFIX}" '
-            {
-                if ($1 == "*") { un += $3 + $4 }
-                else if ($1 ~ pre) { mm += $3 }
-                else { hs += $3 }
-            }
-            END {
-                printf "human         %d\n", hs
-                printf "mouse         %d\n", mm
-                printf "unmapped      %d\n", un
-                if (hs + mm > 0) printf "mouse_pct     %.2f\n", 100.0 * mm / (hs + mm)
-            }'
+        echo "$KEPT_CHECK"
     fi
 } > "$STATS"
 
 say "stats in $STATS"
+say "species table in $SPECIES"
 say "COMPLETE $SAMPLE $TOTAL reads in $ODIR"
