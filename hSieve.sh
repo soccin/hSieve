@@ -1,6 +1,7 @@
 #!/bin/bash
 #
 #SBATCH -J hSieve
+#SBATCH --qos=priority
 #SBATCH -o SLM/hSieve.%j.out
 #
 # hSieve.sh -- PDX hybrid-genome BAM ==> human-only FASTQ
