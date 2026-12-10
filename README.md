@@ -5,7 +5,10 @@ human+mouse (hybrid) genome, and convert them back to FASTQ ready for
 remapping against a human-only reference.
 
 `hSieve.sh` does both steps in one pass: hybrid BAM in, per-read-group
-`R1`/`R2` FASTQ out.
+`R1`/`R2` FASTQ out. Every run also counts the reads of the input by species
+(human, mouse, ambiguous, unmapped) and estimates the human and mouse
+content of the sample; `hSieveReport.R` collects those counts across samples
+into one table and one plot.
 
 ## Quick start
 
@@ -21,6 +24,12 @@ remapping against a human-only reference.
 
 # How did all the runs end?
 ./hSieve.sh -c FASTQ
+
+# Species counts only, e.g. for a BAM converted before they existed
+./hSieve.sh -S -e -p 17653_C /path/to/Sample___MD.bam
+
+# Table and plot of the species counts of every sample under FASTQ
+Rscript hSieveReport.R FASTQ
 ```
 
 Output, with the sample name taken from the `@RG` `SM` tag:
@@ -32,6 +41,7 @@ FASTQ/Project_17653_C/Sample_HCC9m1OT/
     HCC9m1OT_L002_R1_000.fastq.gz
     ...
     HCC9m1OT___hSieve.stats.txt
+    HCC9m1OT___hSieve.species.tsv
 ```
 
 One `R1`/`R2` pair per read group, so the lane structure of the original
@@ -51,6 +61,9 @@ whatever comes next all work without editing anything. Use `-m` to name the
 prefix by hand if auto-detection picks the wrong one.
 
 ## What it does
+
+0. **Count.** Reads the input once and counts its reads by species, with
+   the same rule the filter uses. See *Species content* below.
 
 1. **Filter.** Drops every alignment whose own contig *or* whose mate contig
    is mouse, using a samtools filter expression:
@@ -85,6 +98,7 @@ with `-b`, so the filtered BAM never has to be materialized in full.
   -m PRE   mouse contig prefix                    [auto-detect, e.g. MM39_]
   -b       also keep the filtered human BAM, in   [hsBAM]
   -c DIR   report how the runs under DIR ended and stop
+  -e       only count reads by species: no FASTQ, no status file
   -u       drop pairs with both ends unmapped     [keep them]
   -t N     threads                                [8]
   -T DIR   scratch directory for temporary files  [/localscratch/$USER]
@@ -112,7 +126,8 @@ call it from an interactive session.
 | `<sample>_<lane>_R1_000.fastq.gz` | first ends |
 | `<sample>_<lane>_R2_000.fastq.gz` | second ends |
 | `<sample>_<lane>_UP_000.fastq.gz` | reads whose mate did not survive, only if any |
-| `<sample>___hSieve.stats.txt` | reads kept per read group |
+| `<sample>___hSieve.stats.txt` | reads kept per read group, reads by species |
+| `<sample>___hSieve.species.tsv` | reads by species as a one-row table, see below |
 | `<sample>___hSieve.status` | how the run ended, see below |
 | `hsBAM/<input>___Hs.bam` | filtered human BAM and index, only with `-b` |
 
@@ -122,7 +137,7 @@ the read groups are numbered in header order instead and the script says so.
 
 Empty `UP` files are deleted rather than left behind.
 
-The stats file lists what was kept:
+The stats file lists what was kept, then the species content of the input:
 
 ```
 read_group   lane     reads_kept
@@ -130,11 +145,81 @@ read_group   lane     reads_kept
 1.1          L006     512368
 ...
 TOTAL                 3062770
+
+# reads in the input by species, pairs judged by the filter rule
+class               reads      pct
+human             3062174    97.68
+mouse               70864     2.26
+ambiguous            1302     0.04
+unmapped              596     0.02
+total             3134936
+
+# species estimate, from human and mouse reads only
+human_pct       97.74
+mouse_pct        2.26
 ```
 
-When the input BAM is indexed, a second block reports the human, mouse, and
-unmapped split of the input from `samtools idxstats`, which costs nothing
-extra. Without an index that block is simply omitted.
+## Species content
+
+Before filtering, every run reads the input once more and sorts its read
+pairs into four classes by the rule the filter itself uses: the contig each
+end is placed on. MAPQ plays no part, since it plays none in the filter.
+
+| Class | Pair | Filter |
+| --- | --- | --- |
+| `human` | every mapped end on a human contig | kept |
+| `mouse` | every mapped end on a mouse contig | dropped |
+| `ambiguous` | one end on a human contig, the other on a mouse contig | dropped |
+| `unmapped` | neither end maps | kept, dropped with `-u` |
+
+A pair with one end unmapped takes the species of the other end. Counts are
+in reads (two per pair), primary records only, duplicates included, so they
+add up to the reads of the input that `samtools fastq` would write.
+
+The **species estimate** is human / (human + mouse): ambiguous and unmapped
+reads are left out, which is the same as splitting them in the proportion
+of the rest. It is a fraction of reads, not of cells.
+
+The same count tells how many reads the filter keeps, and after the
+conversion the script checks that against the reads written. A difference
+means the input's mate fields disagree, and the stats file then ends with a
+`WARNING` line.
+
+`<sample>___hSieve.species.tsv` holds the same numbers as one row with a
+header, for `hSieveReport.R`:
+
+| Column | Meaning |
+| --- | --- |
+| `reads` | primary reads in the input |
+| `human` `mouse` `ambiguous` `unmapped` | reads per class |
+| `pct_*` | the same as % of `reads` |
+| `est_pct_human` `est_pct_mouse` | species estimate |
+| `kept` | reads the filter keeps, which a conversion writes |
+| `mouse_prefix` `version` `input` | provenance |
+
+`-e` runs only this count and writes only this file, into the usual sample
+directory. Use it on BAMs converted before the count existed; it leaves
+their FASTQ and status file alone. The count reads the whole BAM once, at about
+1.4M reads a second with 8 threads (23 s for the 31M-read test BAM), so a
+full 260M-read sample adds three to four minutes.
+
+## Report across samples
+
+```bash
+Rscript hSieveReport.R [-o PREFIX] DIR [DIR ...]
+```
+
+Finds every `*___hSieve.species.tsv` under the given directories and writes,
+in the current directory,
+
+- `PREFIX.tsv`: one row per sample, the columns above, with percentages
+  recomputed from the counts;
+- `PREFIX.pdf`: the species estimate per sample as a human/mouse bar, and
+  the four classes as % of all reads, one panel per class, each with its own
+  scale so the small classes are readable.
+
+`PREFIX` defaults to `hSieve_species`. A sample found in more than one table
+stops the report; pass narrower directories.
 
 ## Checking how the runs ended
 
