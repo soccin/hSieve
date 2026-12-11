@@ -97,7 +97,15 @@ gives; a BAM missing mates would show up as a kept-reads mismatch and as
 singletons.
 
 **`-e` never touches the status file**, because it may run beside a
-conversion that already finished, and `-c` reads that file.
+conversion that already finished, and `-c` reads that file. It does not
+write the mapping file either.
+
+**The mapping file goes to `LAUNCH_DIR`, not the sample directory.** It is
+`$PWD` captured at the top of the script; a job submitted with `-S` starts
+in its submit directory, so the batch copy sees the same value. Do not add a
+`--chdir` to the sbatch options without passing the launch directory
+through. The file is removed when a conversion starts and written as the
+last step, so it exists only for a run that finished.
 
 **Lane labels come from the `@RG` `PU` tag**, which for IGO read groups ends
 in `_L001`. The script falls back to numbering read groups when a `PU` has no
@@ -127,7 +135,8 @@ lane or two would collide.
 
 ## Conventions
 
-- `FASTQ/`, `hsBAM/`, `SLM/` are outputs and are gitignored.
+- `FASTQ/`, `hsBAM/`, `SLM/`, and `*___hSieve_sample_mapping.txt` are
+  outputs and are gitignored.
 - Bump `VERSION` in the script when behaviour changes; it is written into the
   `@PG` line of the filtered BAM, the stats file, and the species table.
 - `hSieveReport.R` follows the tidyverse style in `~/.claude/CLAUDE.md` and

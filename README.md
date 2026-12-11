@@ -42,11 +42,19 @@ FASTQ/Project_17653_C/Sample_HCC9m1OT/
     ...
     HCC9m1OT___hSieve.stats.txt
     HCC9m1OT___hSieve.species.tsv
+./HCC9m1OT___hSieve_sample_mapping.txt
 ```
 
 One `R1`/`R2` pair per read group, so the lane structure of the original
 FASTQ survives the round trip. With `-S` the job log lands in
 `SLM/hSieve.<jobid>.out`.
+
+The mapping file is written into the directory `hSieve.sh` was run from, one
+per sample. Concatenate them into a BIC mapping file for the remap:
+
+```bash
+cat *___hSieve_sample_mapping.txt > Proj_17653_C_sample_mapping.txt
+```
 
 ## Input
 
@@ -130,6 +138,7 @@ call it from an interactive session.
 | `<sample>___hSieve.species.tsv` | reads by species as a one-row table, see below |
 | `<sample>___hSieve.status` | how the run ended, see below |
 | `hsBAM/<input>___Hs.bam` | filtered human BAM and index, only with `-b` |
+| `./<sample>___hSieve_sample_mapping.txt` | BIC mapping line, in the run directory, see below |
 
 The lane label comes from the `@RG` `PU` tag, which for IGO read groups ends
 in the flowcell lane. If that is missing, or two read groups would collide,
@@ -158,6 +167,17 @@ total             3134936
 human_pct       97.74
 mouse_pct        2.26
 ```
+
+The mapping file is one tab-separated line in the BIC format: library,
+sample, run, FASTQ directory (absolute), and `PE`. hSieve FASTQ has no
+sequencing run of its own, so the run column is `hSieve_<version>`:
+
+```
+_1	HCC9m1OT	hSieve_1.4.0	/abs/path/FASTQ/Project_17653_C/Sample_HCC9m1OT	PE
+```
+
+It is written only when a conversion finishes, and removed when a new one
+starts, so a failed re-run leaves no stale line. `-e` does not write it.
 
 ## Species content
 
