@@ -3,3 +3,4 @@ FASTQ/
 hsBAM/
 SLM/
 .hSieve.sh.*
+*___hSieve_sample_mapping.txt

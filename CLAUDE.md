@@ -97,7 +97,15 @@ gives; a BAM missing mates would show up as a kept-reads mismatch and as
 singletons.
 
 **`-e` never touches the status file**, because it may run beside a
-conversion that already finished, and `-c` reads that file.
+conversion that already finished, and `-c` reads that file. It does not
+write the mapping file either.
+
+**The mapping file goes to `LAUNCH_DIR`, not the sample directory.** It is
+`$PWD` captured at the top of the script; a job submitted with `-S` starts
+in its submit directory, so the batch copy sees the same value. Do not add a
+`--chdir` to the sbatch options without passing the launch directory
+through. The file is removed when a conversion starts and written as the
+last step, so it exists only for a run that finished.
 
 **Lane labels come from the `@RG` `PU` tag**, which for IGO read groups ends
 in `_L001`. The script falls back to numbering read groups when a `PU` has no
@@ -112,6 +120,13 @@ lane or two would collide.
   account/partition combination specified". Use `cmobic_cpu`, which validates
   without naming an account. Check combinations with
   `sbatch --test-only ... --wrap true`, which queues nothing.
+- The `priority` QOS is allowed for account `core001` on `cmobic_cpu` and
+  `cmobic_short`, but `cpushort` has `AllowQos=normal`, and sbatch rejects
+  the whole job ("Invalid qos specification") if any partition in the list
+  disallows the QOS. So the QOS is not an `#SBATCH` line: `-S` adds
+  `--qos=priority` only when `qos_allowed` finds it in the `AllowQos` of
+  every partition. `HSIEVE_SBATCH_OPTS="--test-only"` checks a submission
+  end to end without queuing it.
 - Sessions here frequently run **inside** an existing allocation, so
   `SLURM_JOB_ID` is set even at an interactive prompt. It cannot be used to
   detect "am I the batch job". The script passes an internal `-X` argument
@@ -127,7 +142,8 @@ lane or two would collide.
 
 ## Conventions
 
-- `FASTQ/`, `hsBAM/`, `SLM/` are outputs and are gitignored.
+- `FASTQ/`, `hsBAM/`, `SLM/`, and `*___hSieve_sample_mapping.txt` are
+  outputs and are gitignored.
 - Bump `VERSION` in the script when behaviour changes; it is written into the
   `@PG` line of the filtered BAM, the stats file, and the species table.
 - `hSieveReport.R` follows the tidyverse style in `~/.claude/CLAUDE.md` and
