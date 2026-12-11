@@ -1,7 +1,6 @@
 #!/bin/bash
 #
 #SBATCH -J hSieve
-#SBATCH --qos=priority
 #SBATCH -o SLM/hSieve.%j.out
 #
 # hSieve.sh -- PDX hybrid-genome BAM ==> human-only FASTQ
@@ -30,7 +29,7 @@
 set -eu
 set -o pipefail
 
-VERSION="1.4.0"
+VERSION="1.4.1"
 
 ARGV=("$@")
 SELF="$(readlink -f "$0")"
@@ -105,6 +104,22 @@ USAGE
 
 say() { echo "[hSieve $(date '+%Y-%m-%d %H:%M:%S')] $*" >&2; }
 die() { echo "[hSieve] ERROR: $*" >&2; exit 1; }
+
+#
+# True when QOS $1 is in the AllowQos of every partition in the comma list $2.
+# A partition scontrol cannot show counts as not allowing it.
+#
+qos_allowed() {
+    local qos=$1 part allow
+    local -a parts
+    IFS=, read -r -a parts <<< "$2"
+    for part in "${parts[@]}"; do
+        allow=$(scontrol show partition "$part" 2>/dev/null \
+            | grep -o 'AllowQos=[^ ]*' | cut -d= -f2) || return 1
+        [ "$allow" = "ALL" ] && continue
+        [[ ",$allow," == *",$qos,"* ]] || return 1
+    done
+}
 
 #
 # Every run leaves a status file in its sample directory. It is opened when
@@ -315,6 +330,16 @@ if [ -n "$SUBMIT" ] && [ -z "$SUBMITTED" ]; then
     # one. Anything in HSIEVE_SBATCH_OPTS comes last and therefore wins.
     #
     SBATCH_OPTS=(-c "$THREADS" --mem "${MEM_GB}G" -t 24:00:00 -p "$PARTITION")
+    #
+    # Ask for the priority QOS, but only when every partition in the list
+    # allows it: sbatch rejects the whole job if one does not (cpushort
+    # allows only normal).
+    #
+    if qos_allowed priority "$PARTITION"; then
+        SBATCH_OPTS+=(--qos=priority)
+    else
+        say "priority QOS not allowed on every partition in $PARTITION, using the default QOS"
+    fi
     if [ -n "${HSIEVE_SBATCH_OPTS:-}" ]; then
         SBATCH_OPTS+=(${HSIEVE_SBATCH_OPTS})
     fi
