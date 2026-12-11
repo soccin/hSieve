@@ -120,6 +120,13 @@ lane or two would collide.
   account/partition combination specified". Use `cmobic_cpu`, which validates
   without naming an account. Check combinations with
   `sbatch --test-only ... --wrap true`, which queues nothing.
+- The `priority` QOS is allowed for account `core001` on `cmobic_cpu` and
+  `cmobic_short`, but `cpushort` has `AllowQos=normal`, and sbatch rejects
+  the whole job ("Invalid qos specification") if any partition in the list
+  disallows the QOS. So the QOS is not an `#SBATCH` line: `-S` adds
+  `--qos=priority` only when `qos_allowed` finds it in the `AllowQos` of
+  every partition. `HSIEVE_SBATCH_OPTS="--test-only"` checks a submission
+  end to end without queuing it.
 - Sessions here frequently run **inside** an existing allocation, so
   `SLURM_JOB_ID` is set even at an interactive prompt. It cannot be used to
   detect "am I the batch job". The script passes an internal `-X` argument

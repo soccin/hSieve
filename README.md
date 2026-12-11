@@ -127,6 +127,13 @@ Environment:
 24:00:00`. Submitting from inside an existing allocation works, so you can
 call it from an interactive session.
 
+The job asks for the `priority` QOS when every partition in
+`HSIEVE_PARTITION` allows it (`cmobic_cpu` and `cmobic_short` do). If one
+does not (`cpushort` allows only `normal`), it is left out and the job runs
+under the default QOS; the script says so. The 24-hour limit is longer than
+the short partitions allow, so with them also pass a time limit, e.g.
+`HSIEVE_SBATCH_OPTS="-t 2:00:00"`.
+
 ## Output in detail
 
 | File | Contents |
