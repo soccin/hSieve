@@ -30,10 +30,14 @@
 set -eu
 set -o pipefail
 
-VERSION="1.3.0"
+VERSION="1.4.0"
 
 ARGV=("$@")
 SELF="$(readlink -f "$0")"
+
+# The BIC mapping file goes here. A job submitted with -S starts in the
+# directory it was submitted from, so this is the launch directory either way.
+LAUNCH_DIR="$PWD"
 
 OUTROOT="FASTQ"
 PROJECT="NNNN"
@@ -84,6 +88,8 @@ Output:
                                           <sample>___hSieve.stats.txt
                                           <sample>___hSieve.species.tsv
                                           <sample>___hSieve.status
+  ./<sample>___hSieve_sample_mapping.txt  BIC mapping line, in the directory
+                                          hSieve.sh was run from
 
 -c walks an output root and prints one line per sample. It exits non-zero if
 any run failed, so it can gate the next step of a pipeline.
@@ -467,6 +473,7 @@ printf '@PG\tID:hSieve\tPN:hSieve.sh\tVN:%s\tCL:hSieve.sh %s\n' \
 ODIR="$OUTROOT/Project_${PROJECT}/Sample_${SAMPLE}"
 STATS="$ODIR/${SAMPLE}___hSieve.stats.txt"
 SPECIES="$ODIR/${SAMPLE}___hSieve.species.tsv"
+MAPPING="$LAUNCH_DIR/${SAMPLE}___hSieve_sample_mapping.txt"
 HS_BAM="$BAM_DIR/$(basename "${BAM%.bam}")___Hs.bam"
 
 VT=$((THREADS > 1 ? THREADS - 1 : 1))
@@ -563,6 +570,7 @@ say "filter       $FILTER"
 say "species out  $SPECIES"
 if [ -z "$SPECIES_ONLY" ]; then
     say "fastq out    $ODIR"
+    say "mapping out  $MAPPING"
     [ -n "$KEEP_BAM" ] && say "bam out      $HS_BAM"
     [ -n "$STRIP_SQ" ] || say "note         mouse @SQ lines kept in the output header"
 fi
@@ -575,6 +583,7 @@ if [ -n "$DRYRUN" ]; then
         if [ "$NRG" -eq 0 ]; then
             say "would write  $ODIR/${SAMPLE}_L000_R{1,2}_000.fastq.gz"
         fi
+        say "would write  $MAPPING"
     fi
     say "would write  $SPECIES"
     say "dry run, nothing done"
@@ -595,6 +604,9 @@ fi
 
 STATUS="$ODIR/${SAMPLE}___hSieve.status"
 status_start
+
+# A mapping line from an earlier run would point at FASTQ this run replaces.
+rm -f "$MAPPING"
 
 count_species
 
@@ -733,6 +745,15 @@ fi
     fi
 } > "$STATS"
 
+#
+# BIC mapping file: library, sample, run, FASTQ directory, PE. hSieve FASTQ
+# has no sequencing run of its own, so the run column names this program.
+# Written last, so it only exists for a conversion that finished.
+#
+printf '_1\t%s\thSieve_%s\t%s\tPE\n' \
+    "$SAMPLE" "$VERSION" "$(readlink -f "$ODIR")" > "$MAPPING"
+
 say "stats in $STATS"
 say "species table in $SPECIES"
+say "mapping in $MAPPING"
 say "COMPLETE $SAMPLE $TOTAL reads in $ODIR"
