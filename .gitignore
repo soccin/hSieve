@@ -1,6 +1,7 @@
 ._*
-FASTQ/
-hsBAM/
-SLM/
-.hSieve.sh.*
-*___hSieve_sample_mapping.txt
+# Installed by 00.SETUP.sh
+bin/nextflow
+# Copies the sbatch wrapper writes next to a script
+.*.sh.*
+# Written by testthat when a test fails
+tests/_problems/
