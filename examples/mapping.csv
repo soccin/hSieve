@@ -1,0 +1,3 @@
+sample,fastq_dir
+SAMPLE01,/path/to/FASTQ/Project_00000_A/Sample_SAMPLE01
+SAMPLE02,/path/to/FASTQ/Project_00000_A/Sample_SAMPLE02
