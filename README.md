@@ -61,8 +61,9 @@ sbatch ./hSieve/hSieve.sh -w -p 00000_A mapping.txt \
 
 ## BAM input
 
-hSieve 1.x, which starts from a BAM, is at tag `v1.4.1`:
+hSieve 1.x, which starts from a BAM, is at commit `05a22d8`:
 
 ```bash
-git clone -b v1.4.1 git@github.com:soccin/hSieve.git hSieve1
+git clone git@github.com:soccin/hSieve.git hSieve1
+git -C hSieve1 checkout 05a22d8
 ```
