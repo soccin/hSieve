@@ -138,6 +138,15 @@ test_that("folders that differ only together are joined", {
     expect_setequal(units$out_1, str_c(c("A_x", "A_y", "B_x"), "__S1_R1_001.fastq.gz"))
 })
 
+test_that("pairs that share only the R2 name get the R2 folder as a tag", {
+    d <- new_dir()
+    fastq(d, c("a/x.fastq.gz", "a/y.fastq.gz", "b/r2.fastq.gz", "c/r2.fastq.gz"))
+    units <- norm(d, c("sample,fastq,fastq_2", "S1,a/x.fastq.gz,b/r2.fastq.gz",
+        "S1,a/y.fastq.gz,c/r2.fastq.gz"))
+    expect_equal(units$out_1, c("b__x.fastq.gz", "c__y.fastq.gz"))
+    expect_equal(units$out_2, c("b__r2.fastq.gz", "c__r2.fastq.gz"))
+})
+
 test_that("the same name in two samples needs no tag", {
     d <- new_dir()
     fastq(d, c(pair("a/x"), pair("b/x")))
