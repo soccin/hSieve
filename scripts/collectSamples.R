@@ -84,7 +84,7 @@ if (length(warned) > 0 && !opts$allow_warnings) {
     stop(str_c(c(
         "the reads written do not agree with the species counts:",
         str_c("  ", warned),
-        "To publish these pairs anyway, resume the run with -w."),
+        "To publish these pairs anyway, resume the run with -w and its WORK_DIR."),
         collapse = "\n"), call. = FALSE)
 }
 dir_create("runlog")

@@ -187,6 +187,7 @@ find_r1 <- function(dir, row, sample) {
 # Tag for pairs of one sample whose files have the same name: the run, if the
 # runs differ, otherwise the nearest parent folder that differs. When no
 # single folder level tells all of them apart, every level that differs.
+# paths are the files with the same name: R1, or R2 when only those are.
 #
 collision_tags <- function(runs, paths) {
     clean <- \(x) str_replace_all(x, "[^A-Za-z0-9_.-]", "_")
@@ -210,7 +211,8 @@ name_outputs <- function(units) {
         mutate(group = case_when(n_1 > 1 ~ out_1, n_2 > 1 ~ str_c("2 ", out_2)))
     units |>
         mutate(tag = if (is.na(group[1])) NA_character_ else
-            collision_tags(run, fastq_1), .by = c(sample, group)) |>
+            collision_tags(run, if (n_1[1] > 1) fastq_1 else fastq_2),
+            .by = c(sample, group)) |>
         mutate(
             out_1 = if_else(is.na(tag), out_1, str_c(tag, "__", out_1)),
             out_2 = if_else(is.na(tag), out_2, str_c(tag, "__", out_2))

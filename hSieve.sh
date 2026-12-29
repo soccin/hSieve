@@ -27,11 +27,10 @@ and a QC report to ./out. Start it from the project folder.
 
   INPUT     sample sheet: a BIC mapping file, or a CSV with the header
             sample,fastq_dir  or  sample,fastq[,fastq_2]
-  WORK_DIR  work folder of an earlier run, to resume it there:
-            /scratch/core001/bic/socci/HSieve/<YYYYMMDD_HHMMSS>
-            Omit it to get a new work folder. Either way, pairs that were
-            finished by a run from this project folder are not mapped
-            again, as long as the work folder of that run still exists.
+  WORK_DIR  work folder of the last run from this project folder, to resume
+            it: /scratch/core001/bic/socci/HSieve/<YYYYMMDD_HHMMSS>
+            Pairs that run finished are not mapped again. Without WORK_DIR
+            every pair is mapped, in a new work folder.
   -p TAG    project tag, for out/FASTQ/Project_<TAG>    [NNNN]
   -w        publish FASTQ pairs whose reads do not agree with the species
             counts, and list them, instead of stopping
@@ -142,8 +141,27 @@ OUTDIR=$PWD/out
 RUNLOG=$OUTDIR/runlog
 STAMP=$(date +%Y%m%d_%H%M%S)
 mkdir -p "$RUNLOG"
+
+# Nextflow publishes only files that are in the current work folder. A
+# finished pair taken from another work folder would be missing in ./out, and
+# the run would still exit 0. So -resume, which continues the last run started
+# from this folder, is given only together with the work folder of that run.
+RESUME=()
+if [ -n "${2:-}" ]; then
+    LAST_WORK=$(sed -n 's/^work  *//p' "$RUNLOG/cmd.sh.log" 2>/dev/null \
+        | tail -n 1)
+    if [ -n "$LAST_WORK" ] && [ ! "$LAST_WORK" -ef "$NXF_WORK" ]; then
+        echo "Cannot resume in $NXF_WORK:" >&2
+        echo "the last run from this folder used $LAST_WORK" >&2
+        echo "Give that folder, or none to map every pair again." >&2
+        exit 1
+    fi
+    RESUME=(-resume)
+fi
+
+# -f: the copy of a read-only sheet is read-only too
 if [ ! "$INPUT" -ef "$RUNLOG/$(basename "$INPUT")" ]; then
-    cp "$INPUT" "$RUNLOG/"
+    cp -f "$INPUT" "$RUNLOG/"
 fi
 
 CMD=("$PDIR/bin/nextflow" run "$PDIR/main.nf"
@@ -157,7 +175,7 @@ CMD=("$PDIR/bin/nextflow" run "$PDIR/main.nf"
     -with-trace "$RUNLOG/trace_$STAMP.txt"
     -with-report "$RUNLOG/report_$STAMP.html"
     -with-timeline "$RUNLOG/timeline_$STAMP.html"
-    -resume)
+    "${RESUME[@]}")
 
 {
     echo "date      $(date '+%F %T')"
@@ -172,6 +190,25 @@ CMD=("$PDIR/bin/nextflow" run "$PDIR/main.nf"
 
 RC=0
 "${CMD[@]}" || RC=$?
+
+# Every output FASTQ of units.csv must be in ./out. The name columns are
+# counted from the end, because the paths before them can hold commas.
+if [ "$RC" -eq 0 ]; then
+    MISSING=()
+    [ -s "$RUNLOG/units.csv" ] || MISSING+=("$RUNLOG/units.csv")
+    while read -r file; do
+        [ -f "$OUTDIR/FASTQ/Project_$PROJECT/$file" ] || MISSING+=("$file")
+    done < <(awk -F, 'NR > 1 {
+        print "Sample_" $1 "/" $(NF - 2)
+        print "Sample_" $1 "/" $(NF - 1)
+    }' "$RUNLOG/units.csv")
+    if [ "${#MISSING[@]}" -gt 0 ]; then
+        echo "ERROR: the run finished, but these files are not in ./out:" >&2
+        printf '  %s\n' "${MISSING[@]}" >&2
+        echo "Do not use ./out. Run again without WORK_DIR." >&2
+        RC=1
+    fi
+fi
 
 # COLLECT writes this file in every run that finishes; it is empty when there
 # is nothing to report.

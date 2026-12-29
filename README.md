@@ -39,12 +39,15 @@ Output goes to `./out`. The input of the remap is
 ## Resume
 
 From the same project folder, with the same sample sheet and the work folder
-printed as `NXF_WORK` in the job log:
+of the last run. It is printed as `NXF_WORK` in the job log, and is also in
+`out/runlog/cmd.sh.log`:
 
 ```bash
 sbatch ./hSieve/hSieve.sh -p 00000_A mapping.txt \
     /scratch/core001/bic/socci/HSieve/20261227_193000
 ```
+
+Without the work folder, every pair is mapped again.
 
 ## Publish pairs that failed the read count check
 
@@ -61,9 +64,13 @@ sbatch ./hSieve/hSieve.sh -w -p 00000_A mapping.txt \
 
 ## BAM input
 
-hSieve 1.x, which starts from a BAM, is at commit `05a22d8`:
+hSieve 2 does not read BAM files. hSieve 1.x, which does, is at commit
+`05a22d8`:
 
 ```bash
 git clone git@github.com:soccin/hSieve.git hSieve1
 git -C hSieve1 checkout 05a22d8
 ```
+
+What changed from 1.x:
+[docs/PIPELINE.md](docs/PIPELINE.md#changes-from-1x)
