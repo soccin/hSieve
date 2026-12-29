@@ -36,9 +36,12 @@ hSieve/bin/nextflow -log $TMPDIR/nf.log lint hSieve/main.nf \
 Rscript -e 'lintr::lint_dir("hSieve/scripts")'
 ```
 
-`tests/run.sh` needs samtools, `Rscript`, and testthat, and no SLURM. A
-change to `sievePair.sh` also needs a run on a real pair in a SLURM job,
-because bwa loads the whole hybrid index.
+`tests/run.sh` needs samtools, `Rscript`, and testthat, and no SLURM. It does
+not run the workflow. A change to `main.nf`, `modules/`, or `iris.config`
+needs a run with stand-ins for bwa and SLURM (`docs/NF_SCRIPTING_INFO.md`,
+section 18), and a second run from the same project folder. A change to
+`sievePair.sh` also needs a run on a real pair in a SLURM job, because bwa
+loads the whole hybrid index.
 
 ## What breaks without an error
 
@@ -70,3 +73,13 @@ report applies the 99% rule after summing.
 **Task inputs decide what is mapped again.** The version, the genome name,
 and `-w` are left out of the inputs of `SIEVE_PAIR` for that reason. `-w`
 takes effect in `COLLECT` and in the `publish:` section of `main.nf`.
+
+**Nextflow publishes only files from the current work folder.** With
+`-resume` and a new work folder, finished pairs are taken from the cache but
+their FASTQ do not reach `./out`, and the run exits 0. `hSieve.sh` passes
+`-resume` only with `WORK_DIR`, refuses a `WORK_DIR` that is not that of the
+last run, and checks at the end that every FASTQ is there. Keep all three.
+
+**The last failure of a task must be `'finish'`.** A `'retry'` beyond
+`maxRetries` kills the running pairs, and `'terminate'` cuts FASTQ that are
+being copied to `./out`.

@@ -863,7 +863,17 @@ submit time), `sacct`, `.nextflow.log` and each task's `.command.log`.
 
 Written 2026-12-27 while building hSieve 2.0.0 with Nextflow 26.10.9 and
 static typing. Everything here was seen in a test, on made-up data with
-stand-ins for bwa and SLURM. Full runs had not been done yet.
+stand-ins for bwa and SLURM.
+
+### Status
+- **2026-12-27, first run with the real bwa and SLURM:** two samples with one
+  pair of 100,000 read pairs each, `hSieve.sh` run directly. It finished in
+  52 s, every task on attempt 1. The counts and the FASTQ records are the same
+  as those of hSieve 1.x. `SIEVE_PAIR` peaked at 9.9 GB of 32
+  (trace `peak_rss`).
+- **Not run yet:** a full-size pair, so the time and memory requests are still
+  estimates; the head job under `sbatch`, through the wrapper or
+  `/usr/bin/sbatch`; a resume with the real SLURM.
 
 ### Typed syntax
 - **An `Integer` input is 32 bits when the task runs.** A Long or a Double
@@ -893,12 +903,28 @@ stand-ins for bwa and SLURM. Full runs had not been done yet.
 - **Resuming follows the launch folder, not the work folder.** With
   `-resume`, a run with a new `NXF_WORK` still takes finished tasks from the
   old work folder, as long as that folder exists.
+- **Workflow outputs are published only from the current work folder.** In
+  such a run the files of the cached tasks are not published. There is no
+  warning, and the exit status is 0.
+  - What went wrong: `hSieve.sh` always passed `-resume`. A second run without
+    `WORK_DIR`, with `-w` or a new `-p`, wrote a mapping file for folders
+    without FASTQ.
+  - Now `-resume` is passed only with `WORK_DIR`, which must be the work
+    folder of the last run, and `hSieve.sh` checks that every FASTQ is there.
+- With the right work folder, a resume publishes cached files again and
+  replaces damaged or missing ones in the output folder.
 
 ### Failures
-- With `errorStrategy 'finish'`, the outputs of the tasks that did finish
-  are published although the run fails.
-- With `'terminate'` on a head-job step, tasks that are running are killed.
-  On resume they start again.
+- With `errorStrategy 'finish'`, outputs of tasks that finished before the
+  failure are published although the run fails. Tasks that are running then
+  complete, but their outputs are published only by the resume.
+- **A `'retry'` beyond `maxRetries` kills the running tasks.** The rule of
+  section 10 does that on the fourth failure with an exit code other than 1.
+  Make the last failure a `'finish'`: test
+  `task.attempt <= task.maxRetries` too.
+- **`'terminate'` cuts files that are being published.** A 6 GB file was left
+  at 4.3 GB in the output folder. With `'finish'` the copy completed. Tasks
+  that are running are killed by `'terminate'`, and start again on resume.
 
 ### Programs in a stream
 - bwa exits 0 when R1 and R2 have different numbers of reads.
@@ -914,5 +940,8 @@ stand-ins for bwa and SLURM. Full runs had not been done yet.
   are enough for the `slurm` executor. The stand-in for `sbatch` runs the
   job script in the background, prints `Submitted batch job <id>`, and saves
   the `#SBATCH` lines, so partition, QOS, memory, and time can be checked.
+- Test a second run from the same project folder, with and without the work
+  folder, and look at the files in the output folder. The exit status and the
+  number of cached tasks do not show that files are missing.
 - `testthat`'s default reporter prints emoji. The `check` reporter does not,
   but writes a `_problems/` folder next to a failing test.

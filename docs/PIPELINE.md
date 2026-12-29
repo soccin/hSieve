@@ -37,6 +37,11 @@ The format is told by the content, not the file name. Examples are in
 - `fastq` is the R1 file. When `fastq_2` is empty or missing, the R2 name is
   worked out from the R1 name.
 - Relative paths start from the project folder.
+- Sample names hold letters, digits, `_`, `.`, and `-`, and start with a
+  letter or digit. FASTQ names may also hold `+`, and end in `.fastq.gz` or
+  `.fq.gz`.
+- A FASTQ that is used twice, also through a link, stops the run. So does an
+  R2 without its R1 in a FASTQ folder.
 - Single-end reads (`SE`) are not supported.
 
 The sheet, the FASTQ files, and the genome are checked before any SLURM job
@@ -62,6 +67,11 @@ If two pairs of a sample have the same file name, each output name gets a
 tag in front, `<tag>__<name>`: the run of the BIC mapping file, or the
 nearest parent folder that differs.
 
+Use one project folder per sample sheet. Nothing is removed from `./out`:
+when the sheet changes, FASTQ of pairs that are no longer in it, or that now
+get a tag, stay in the `Sample_` folders, and the remap would read them too.
+Move `./out` away before a run with a changed sheet.
+
 `runlog/` holds the command (`cmd.sh.log`), the sample sheet, the list of
 pairs (`units.csv`), `warnings.txt`, and Nextflow's trace, report, and
 timeline.
@@ -78,6 +88,25 @@ Columns of `<sample>___hSieve.tsv`. All counts are reads, two per pair:
 | `singletons` | reads left out because their mate was missing |
 | `warning` | `none`, or what does not add up |
 | `mouse_prefix`, `genome`, `version` | what the pair was run with |
+
+`hSieve_species.tsv` has the sums of these counts per sample, and:
+
+| Column | Meaning |
+|---|---|
+| `pairs` | FASTQ pairs of the sample |
+| `pct_human`, `pct_mouse`, `pct_ambiguous`, `pct_unmapped`, `pct_kept` | percent of `reads` |
+| `est_pct_human`, `est_pct_mouse` | species estimate, percent of `human` + `mouse` |
+
+Columns of `hSieve_mapping.tsv`. The numbers are from `samtools stats`, for
+human and mouse reads together, before the filter:
+
+| Column | Meaning |
+|---|---|
+| `pairs`, `reads`, `reads_mapped` | FASTQ pairs, reads, and mapped reads |
+| `pct_mapped`, `pct_properly_paired` | percent of `reads` |
+| `error_rate` | mismatches per mapped base, a fraction; the PDF shows percent |
+| `mean_read_length` | bases |
+| `insert_mean`, `insert_sd` | insert size in bases, without the largest 1% |
 
 ## Species classes
 
@@ -109,19 +138,39 @@ With `-w` the pairs of point 2 are published, and listed in
 `runlog/warnings.txt` and at the end of the job log. Resuming with `-w` does
 not map anything again.
 
+At the end, `hSieve.sh` looks in `./out` for every output FASTQ of
+`runlog/units.csv`. It lists those that are missing and exits 1.
+
 ## Failures and resuming
 
-A failed task is run once more with more memory and time. When it fails
-again, the running tasks finish, their FASTQ are published, and the run
-stops. The tables, the mapping files, and the report are written only when
-every pair is done.
+A failed `SIEVE_PAIR` or `REPORT` is run again with more memory, and
+`SIEVE_PAIR` also with more time: once when it exits 1, as bwa, samtools, and
+the checks do, and up to three times when it was killed (memory, time limit,
+node problem). After the last attempt no new task starts, the running ones
+finish, and the run stops. The two steps in the head job are not run again.
+
+FASTQ of pairs that finished before the failure are in `./out`. Those that
+finished after it are published by the resume. The tables, the mapping files,
+and the report are written only when every pair is done.
 
 To resume, start `hSieve.sh` from the same project folder with the same
-sample sheet. Finished pairs are found through `.nextflow/` in the project
-folder, and their work folder must still exist. Do not start another
-`nextflow run` from that folder in between. A resumed task starts again with
-the resources of a first attempt, so a task that needs more than its retry
-got needs a change in `conf/iris.config`.
+sample sheet, and give the work folder of the last run as second argument. It
+is printed as `NXF_WORK` and is in `runlog/cmd.sh.log`. Finished pairs are
+taken from it and published again.
+
+- Without a work folder every pair is mapped again, in a new one.
+- A work folder that is not that of the last run is refused. Nextflow
+  resumes only the last run, and publishes only files from the current work
+  folder.
+- So do not start `hSieve.sh` without a work folder, or another
+  `nextflow run`, from the project folder before you resume.
+- `-p` and `-w` can change in a resume. A change of `drop_unmapped` or of
+  `scripts/sievePair.sh` maps every pair again.
+- Nextflow does not notice a change in `conf/TOOLS.sh`. After a change of the
+  bwa or samtools version, start without a work folder.
+- A resumed task starts again with the resources of a first attempt. If it
+  failed on every attempt for lack of memory or time, raise them in
+  `conf/iris.config` first.
 
 Nothing is cleaned up. Work folders are in
 `/scratch/core001/bic/socci/HSieve/`, temporary files in
@@ -137,6 +186,9 @@ Nothing is cleaned up. Work folders are in
 | `conf/TOOLS.sh` | paths of bwa, samtools, R, and the R library |
 | `conf/ENV.sh` | Nextflow version, home, and work folder |
 
+hSieve runs on IRIS only, for one user: the paths in these files, in
+`hSieve.sh`, and in `00.SETUP.sh` are fixed.
+
 `SIEVE_PAIR` asks for 12 CPUs, 32 GB, and 2 h 55 min, or 3 days when R1 and
 R2 together are larger than `long_pair_gb` (6 GiB). These numbers are
 estimates. Set them from `peak_rss` and `realtime` in the trace of a
@@ -144,3 +196,24 @@ full-size run.
 
 For another hybrid genome, add a genome config and name it in `hSieve.sh`.
 The mouse contigs need a common prefix that no human contig has.
+
+## Changes from 1.x
+
+hSieve 2 is a new program. Options, file names, and output folders of 1.x do
+not work with it. The filter, the species classes, and the format of the
+mapping file are the same.
+
+| 1.x | 2.0 |
+|---|---|
+| input is a BAM mapped to a hybrid genome | input is a sample sheet of FASTQ; hSieve maps them |
+| one sample per run | all samples of the sheet in one run |
+| one pair of FASTQ per read group, named by lane | one per input pair, with the input names |
+| `-S` submits the job | `sbatch hSieve.sh` |
+| `-c` and `___hSieve.status` | exit status of the run, resume |
+| `-u` | `drop_unmapped` in `conf/params.yaml` |
+| `-m` | `mouse_prefix` in the genome config |
+| `-b` keeps the human BAM | no BAM is written |
+| `-e` counts only | gone; every run counts |
+| `___hSieve.stats.txt`, `___hSieve.species.tsv` | `___hSieve.tsv`, `qc/hSieve_species.tsv` |
+| `hSieveReport.R` started by hand | part of every run |
+| a mapping file per sample, joined by hand | `meta/hSieve_sample_mapping.txt` |
