@@ -1,8 +1,10 @@
 # Notes for agents: wrapping an nf-core pipeline on IRIS
 
-This copy is in hSieve. Sections 1 to 17 are Prism's, unchanged. Section 18
-holds what was learned while building hSieve 2, which is a pipeline of its
-own and not a wrapper.
+This copy is in hSieve. Sections 1 to 17 are Prism's. The only additions are
+the notes that start with "Corrected in hSieve", where a test showed that the
+text is wrong. Section 18 holds what was learned while building hSieve 2,
+which is a pipeline of its own and not a wrapper. For hSieve, section 18
+applies where the two differ.
 
 Lessons from building Prism (https://github.com/soccin/Prism), the
 wrapper for nf-core/oncoanalyser 3.0.0. First written 2026-11-13, when
@@ -509,6 +511,10 @@ the head job and all tasks on the cmobic partitions run with QOS
 
 - **A new work folder per run:** `NXF_WORK` gets a new timestamped folder
   each time `conf/ENV.sh` is sourced.
+- **Corrected in hSieve:** the next point is wrong for Nextflow 26.10.
+  `-resume` also reuses tasks from another work folder, but does not publish
+  their files. The advice is right: always resume with the old folder
+  (section 18, "Inputs and the cache").
 - **`-resume` only reuses tasks from the same folder,** so the run script
   takes the old folder as an optional second argument. Also:
   - Resume with the same samplesheet.
@@ -555,6 +561,10 @@ Each file has one job:
 **oncoanalyser `errorStrategy`:**
 `{ task.exitStatus != 1 || task.attempt == 1 ? 'retry' : 'finish' }`
 with `maxRetries = 3`.
+- **Corrected in hSieve: do not copy this rule.** On the fourth failure with
+  an exit code other than 1 it kills all running tasks (tested with
+  Nextflow 25.10.4 and 26.10.9). Use the rule in
+  hSieve's `conf/iris.config` (section 18, "Failures").
 - Its tools exit 1 on real failures, so exit 1 is not retried after
   the first retry.
 - What went wrong: the first rule never retried exit 1. A Java
@@ -862,8 +872,9 @@ submit time), `sacct`, `.nextflow.log` and each task's `.command.log`.
 ## 18. hSieve: a pipeline of its own on Nextflow 26.10
 
 Written 2026-12-27 while building hSieve 2.0.0 with Nextflow 26.10.9 and
-static typing. Except for the real runs under Status, everything here was
-seen in a test, on made-up data with stand-ins for bwa and SLURM.
+static typing. Updated 2026-12-29. Except for the real runs under Status,
+everything here was seen in a test, on made-up data with stand-ins for bwa
+and SLURM.
 
 ### Status
 - **2026-12-27, first run with the real bwa and SLURM:** two samples with one
@@ -926,8 +937,8 @@ seen in a test, on made-up data with stand-ins for bwa and SLURM.
   The first full-size run had its FASTQ on `/ifs/datadelivery`, which is
   mounted on `isca006` but not on the nodes the tasks ran on. The input check
   passed in the head job, and every `SIEVE_PAIR` failed with `cannot read`.
-  The staged links look fine from the head node. Test with `srun` on the node
-  that failed.
+  The staged links look fine from the head node. To test, submit a small job
+  to the node that failed: `sbatch -w <node> ... --wrap='ls -lL <file>'`.
 - With `errorStrategy 'finish'`, outputs of tasks that finished before the
   failure are published although the run fails. Tasks that are running then
   complete, but their outputs are published only by the resume.
