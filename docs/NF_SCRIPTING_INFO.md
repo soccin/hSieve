@@ -862,8 +862,8 @@ submit time), `sacct`, `.nextflow.log` and each task's `.command.log`.
 ## 18. hSieve: a pipeline of its own on Nextflow 26.10
 
 Written 2026-12-27 while building hSieve 2.0.0 with Nextflow 26.10.9 and
-static typing. Everything here was seen in a test, on made-up data with
-stand-ins for bwa and SLURM.
+static typing. Except for the real runs under Status, everything here was
+seen in a test, on made-up data with stand-ins for bwa and SLURM.
 
 ### Status
 - **2026-12-27, first run with the real bwa and SLURM:** two samples with one
@@ -871,9 +871,16 @@ stand-ins for bwa and SLURM.
   52 s, every task on attempt 1. The counts and the FASTQ records are the same
   as those of hSieve 1.x. `SIEVE_PAIR` peaked at 9.9 GB of 32
   (trace `peak_rss`).
-- **Not run yet:** a full-size pair, so the time and memory requests are still
-  estimates; the head job under `sbatch`, through the wrapper or
-  `/usr/bin/sbatch`; a resume with the real SLURM.
+- **2026-12-29, first full-size run:** two samples with one pair each, of 1.8
+  and 7.2 GiB (R1 + R2). `SIEVE_PAIR` took 19 and 82 minutes, about 11 minutes
+  per GiB, and peaked at 10.9 GB of 32. No warnings, and the read counts of
+  the FASTQ are those of the QC table.
+- **2026-12-29, resume with the real SLURM:** the SLURM session that the head
+  job ran in ended while the large pair was running, and the pair was
+  cancelled. The resume took the finished pair from the cache, published it,
+  and mapped the other one again. A second resume took both from the cache.
+- **Not run yet:** the head job under `sbatch`, through the wrapper or
+  `/usr/bin/sbatch`.
 
 ### Typed syntax
 - **An `Integer` input is 32 bits when the task runs.** A Long or a Double
@@ -915,6 +922,12 @@ stand-ins for bwa and SLURM.
   replaces damaged or missing ones in the output folder.
 
 ### Failures
+- **A file that the head job can read may be missing on the compute nodes.**
+  The first full-size run had its FASTQ on `/ifs/datadelivery`, which is
+  mounted on `isca006` but not on the nodes the tasks ran on. The input check
+  passed in the head job, and every `SIEVE_PAIR` failed with `cannot read`.
+  The staged links look fine from the head node. Test with `srun` on the node
+  that failed.
 - With `errorStrategy 'finish'`, outputs of tasks that finished before the
   failure are published although the run fails. Tasks that are running then
   complete, but their outputs are published only by the resume.

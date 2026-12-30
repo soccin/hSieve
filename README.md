@@ -32,6 +32,9 @@ Or without SLURM for the head job:
 The sample sheet is a BIC mapping file or a CSV. One of each kind is in
 `examples/`.
 
+The FASTQ must be on a file system that the compute nodes can read, such as
+`/scratch` or `/data1`. Copy them there first if they are not.
+
 Output goes to `./out`. The input of the remap is
 `out/meta/hSieve_sample_mapping.txt`; the report is
 `out/qc/hSieve_report.pdf`.
