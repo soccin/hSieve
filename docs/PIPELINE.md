@@ -33,13 +33,14 @@ The format is told by the content, not the file name. Examples are in
 - A sample can have several rows.
 - FASTQ folders are searched with their subfolders, and links are followed.
 - R1 files end in `_R1_<digits>.fastq.gz` or `_R1.fastq.gz`, or have `.R1.`
-  in the name. `.fq.gz` works too. An `R1` anywhere else is ignored.
+  in the name. `.R1_<digits>.fastq.gz` and `.fq.gz` work too. An `R1`
+  anywhere else is ignored.
 - `fastq` is the R1 file. When `fastq_2` is empty or missing, the R2 name is
   worked out from the R1 name.
 - Relative paths start from the project folder.
 - Sample names hold letters, digits, `_`, `.`, and `-`, and start with a
-  letter or digit. FASTQ names may also hold `+`, and end in `.fastq.gz` or
-  `.fq.gz`.
+  letter or digit. FASTQ names may also hold `+` and start with `_`, and end
+  in `.fastq.gz` or `.fq.gz`.
 - A FASTQ that is used twice, also through a link, stops the run. So does an
   R2 without its R1 in a FASTQ folder.
 - Single-end reads (`SE`) are not supported.
@@ -197,8 +198,8 @@ hSieve runs on IRIS only, for one user: the paths in these files, in
 `hSieve.sh`, and in `00.SETUP.sh` are fixed.
 
 `SIEVE_PAIR` asks for 12 CPUs, 32 GB, and 2 h 55 min, or 3 days when R1 and
-R2 together are larger than `long_pair_gb` (6 GiB). Measured
-on two full-size pairs:
+R2 together are larger than `long_pair_gb` (6 GiB). Measured on two full-size
+pairs:
 
 | R1 + R2 | Read pairs | Time | Peak memory |
 |---|---|---|---|
