@@ -47,6 +47,13 @@ The format is told by the content, not the file name. Examples are in
 The sheet, the FASTQ files, and the genome are checked before any SLURM job
 is submitted. Every problem of a kind is listed, not only the first.
 
+These checks run on the node of the head job. They do not show whether the
+compute nodes can read the FASTQ. `/ifs/datadelivery`, for example, is
+mounted on `isca006` but was missing on the compute nodes that were tried
+(2026-12-29). Each pair then fails within seconds with
+`[sievePair] ERROR: cannot read in_1/<R1 name>`. Copy the FASTQ to `/scratch`
+or `/data1`, and change the sheet. Links to the files are not enough.
+
 ## Output
 
 ```
@@ -190,9 +197,16 @@ hSieve runs on IRIS only, for one user: the paths in these files, in
 `hSieve.sh`, and in `00.SETUP.sh` are fixed.
 
 `SIEVE_PAIR` asks for 12 CPUs, 32 GB, and 2 h 55 min, or 3 days when R1 and
-R2 together are larger than `long_pair_gb` (6 GiB). These numbers are
-estimates. Set them from `peak_rss` and `realtime` in the trace of a
-full-size run.
+R2 together are larger than `long_pair_gb` (6 GiB). Measured
+on two full-size pairs:
+
+| R1 + R2 | Read pairs | Time | Peak memory |
+|---|---|---|---|
+| 1.8 GiB | 11.9 million | 19 min | 10.9 GB |
+| 7.2 GiB | 54.2 million | 82 min | 10.9 GB |
+
+That is about 11 minutes per GiB, so a pair of 6 GiB needs about 70 minutes.
+For other data, look at `realtime` and `peak_rss` in the trace.
 
 For another hybrid genome, add a genome config and name it in `hSieve.sh`.
 The mouse contigs need a common prefix that no human contig has.
