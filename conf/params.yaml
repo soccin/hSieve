@@ -1,0 +1,9 @@
+# Pipeline parameters that are the same for most runs. The per-run ones
+# (input, project, allow_warnings) are arguments of hSieve.sh.
+
+# Drop read pairs with both ends unmapped. By default they are kept.
+drop_unmapped: false
+
+# A FASTQ pair larger than this (gzipped R1 + R2, in GiB) asks for the long
+# time limit from the start. See SIEVE_PAIR in iris.config.
+long_pair_gb: 6
